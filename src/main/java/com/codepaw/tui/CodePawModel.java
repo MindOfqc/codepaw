@@ -623,9 +623,16 @@ public class CodePawModel implements Model {
     private String renderBanner() {
         String modelName = selectedProvider != null ? selectedProvider.getModel() : "";
         String workDir = System.getProperty("user.dir");
-        return Styles.banner.render(" /\\_/\\    ") + Styles.bannerDim.render(VERSION) + "\n" +
-               Styles.banner.render("( o.o )   ") + Styles.bannerDim.render(modelName) + "\n" +
-               Styles.banner.render(" > ^ <    ") + Styles.bannerDim.render(workDir);
+        String shortVersion = VERSION.startsWith("CodePaw ")
+                ? VERSION.substring("CodePaw ".length())
+                : VERSION;
+        return Styles.banner.render("    /\\_/\\      ") +
+               Styles.brandTitle.render("CodePaw") + "  " + Styles.bannerDim.render(shortVersion) + "\n" +
+               Styles.mascotFace.render("   (") + Styles.mascotEyes.render(" o.o ") +
+               Styles.mascotFace.render(")     ") + Styles.bannerLabel.render("MODEL ") +
+               Styles.bannerModel.render(modelName) + "\n" +
+               Styles.banner.render("    > ^ <    ") + Styles.bannerLabel.render("PATH  ") +
+               Styles.bannerPath.render(workDir);
     }
 
     private String viewProviderSelect() {
