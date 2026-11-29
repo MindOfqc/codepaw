@@ -17,25 +17,47 @@ public final class Styles {
     private Styles() {}
 
     // ── Color constants (ANSI 256) ──────────────────────────────────────
-    private static final ANSI256Color BRAND_PURPLE = new ANSI256Color(99);
+    private static final ANSI256Color BRAND_PURPLE = new ANSI256Color(141);
+    private static final ANSI256Color BLUE_TEXT    = new ANSI256Color(75);
 
     private static final ANSI256Color DIM_TEXT     = new ANSI256Color(242);
     private static final ANSI256Color MUTED_TEXT   = new ANSI256Color(245);
     private static final ANSI256Color NORMAL_TEXT  = new ANSI256Color(252);
     private static final ANSI256Color BRIGHT_TEXT  = new ANSI256Color(255);
-    private static final ANSI256Color GREEN_TEXT   = new ANSI256Color(78);
+    private static final ANSI256Color GREEN_TEXT   = new ANSI256Color(114);
     private static final ANSI256Color RED_TEXT     = new ANSI256Color(203);
-    private static final ANSI256Color YELLOW_TEXT  = new ANSI256Color(214);
-    private static final ANSI256Color CYAN_TEXT    = new ANSI256Color(80);
-    private static final ANSI256Color SEPARATOR_COLOR = new ANSI256Color(236);
+    private static final ANSI256Color YELLOW_TEXT  = new ANSI256Color(221);
+    private static final ANSI256Color CYAN_TEXT    = new ANSI256Color(81);
+    private static final ANSI256Color SEPARATOR_COLOR = new ANSI256Color(238);
 
     // ── Banner / chrome ─────────────────────────────────────────────────
     public static final Style banner = Style.newStyle()
             .foreground(BRAND_PURPLE)
             .bold(true);
 
+    public static final Style brandTitle = Style.newStyle()
+            .foreground(BRIGHT_TEXT)
+            .bold(true);
+
     public static final Style bannerDim = Style.newStyle()
             .foreground(DIM_TEXT);
+
+    public static final Style bannerLabel = Style.newStyle()
+            .foreground(BLUE_TEXT)
+            .bold(true);
+
+    public static final Style bannerModel = Style.newStyle()
+            .foreground(CYAN_TEXT);
+
+    public static final Style bannerPath = Style.newStyle()
+            .foreground(MUTED_TEXT);
+
+    public static final Style mascotFace = Style.newStyle()
+            .foreground(NORMAL_TEXT);
+
+    public static final Style mascotEyes = Style.newStyle()
+            .foreground(CYAN_TEXT)
+            .bold(true);
 
     public static final Style separator = Style.newStyle()
             .foreground(SEPARATOR_COLOR);
@@ -58,7 +80,7 @@ public final class Styles {
 
     // ── Tool status ─────────────────────────────────────────────────────
     public static final Style toolRunning = Style.newStyle()
-            .foreground(DIM_TEXT);
+            .foreground(CYAN_TEXT);
 
     public static final Style toolDone = Style.newStyle()
             .foreground(GREEN_TEXT);
@@ -83,7 +105,7 @@ public final class Styles {
 
     // ── System messages ────────────────────────────────────────────────
     public static final Style system = Style.newStyle()
-            .foreground(DIM_TEXT);
+            .foreground(MUTED_TEXT);
 
     // ── Status bar ──────────────────────────────────────────────────────
     public static final Style statusBar = Style.newStyle()
@@ -94,7 +116,7 @@ public final class Styles {
 
     // ── Permission mode indicators ──────────────────────────────────────
     public static final Style modeDefault = Style.newStyle()
-            .foreground(DIM_TEXT);
+            .foreground(BLUE_TEXT);
 
     public static final Style modeAcceptEdits = Style.newStyle()
             .foreground(GREEN_TEXT);
