@@ -374,11 +374,7 @@ public class Agent {
                     String summary = text.length() > 60 ? text.substring(0, 60) + "..." : text.toString();
                     fileHistory.makeSnapshot(conv.size(), summary);
                 }
-                // No TurnComplete on the terminal (no-tool) turn — aligning Go
-                // (agent.go emits only LoopComplete here). The TUI's TurnComplete
-                // handler flushes+clears streamBuf without persisting; if we emitted
-                // it first, LoopComplete would see an empty buffer and the final
-                // assistant message would never be saved to the session file.
+                // The terminal (no-tool) turn ends with LoopComplete.
                 putSafe(queue, new AgentEvent.LoopComplete(iteration));
                 loopCompleted = true;
                 break;

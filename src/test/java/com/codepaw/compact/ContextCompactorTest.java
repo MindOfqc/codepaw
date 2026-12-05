@@ -106,7 +106,7 @@ class ContextCompactorTest {
         ConversationManager conv = new ConversationManager();
         conv.addUserMessage("run a command");
 
-        String bigContent = "x".repeat(20_000);
+        String bigContent = "x".repeat(60_000);
         conv.addToolResultsMessage(List.of(
                 new ToolResultBlock("tu-1", bigContent, false)));
 
@@ -118,6 +118,7 @@ class ContextCompactorTest {
 
         Path spillFile = tempDir.resolve(".codepaw/tool_results/tu-1");
         assertTrue(Files.exists(spillFile), "spill file should exist on disk");
+        assertEquals(bigContent, assertDoesNotThrow(() -> Files.readString(spillFile)));
     }
 
     @Test
@@ -125,9 +126,9 @@ class ContextCompactorTest {
         ConversationManager conv = new ConversationManager();
         conv.addUserMessage("run");
         conv.addToolResultsMessage(List.of(
-                new ToolResultBlock("tu-2", "y".repeat(20_000), false)));
+                new ToolResultBlock("tu-2", "y".repeat(60_000), false)));
 
-        ContextCompactor.offloadAndSnip(conv, tempDir.toString());
+        assertFalse(ContextCompactor.offloadAndSnip(conv, tempDir.toString()).isEmpty());
         String secondResult = ContextCompactor.offloadAndSnip(conv, tempDir.toString());
 
         assertEquals("", secondResult, "second pass should be a no-op");

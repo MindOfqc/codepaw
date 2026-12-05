@@ -10,13 +10,22 @@
 
 CodePaw runs in your terminal and organizes the coding-agent loop as a complete Java project: receive a request, call a model, run tools, inspect results, and ask for approval when needed.
 
-## Command demo
+## Terminal demo
 
-The main screenshot shows the command picker opened by typing <code>/</code>. Both images were captured from CodePaw running locally with a placeholder model; no model API requests were sent.
+The main screenshot shows the welcome card, prompt, and command picker. Type <kbd>/</kbd> to pick a command or <kbd>@</kbd> to reference a workspace file. The footer shows the model and permission mode. Press <kbd>Shift</kbd> + <kbd>Tab</kbd> to cycle modes.
 
-Run <code>/help</code> for command descriptions. The screenshot below shows the real terminal output from that command:
+The conversation distinguishes your prompts, CodePaw's replies, and tool activity. Press <kbd>Ctrl</kbd> + <kbd>O</kbd> to expand tool details. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to scroll through long replies.
 
-![CodePaw help command](docs/screenshots/codepaw-help.png)
+![CodePaw reading and summarizing a file in the terminal](docs/screenshots/codepaw-session.png)
+
+The screenshots were captured from CodePaw running locally. A local model stub supplied the demo reply, and CodePaw performed the file read.
+
+<details>
+<summary>See the full /help output</summary>
+
+![CodePaw help command output](docs/screenshots/codepaw-help.png)
+
+</details>
 
 ## Features
 

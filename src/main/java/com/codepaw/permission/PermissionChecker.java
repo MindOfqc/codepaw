@@ -56,7 +56,7 @@ public class PermissionChecker {
     }
 
     private static final Set<String> PLAN_MODE_ALLOWED_TOOLS = Set.of(
-            "Agent", "ToolSearch", "AskUserQuestion", "ExitPlanMode"
+            "ToolSearch", "AskUserQuestion", "ExitPlanMode"
     );
 
     private static final Set<String> SAFE_COMMANDS = Set.of(
@@ -114,16 +114,20 @@ public class PermissionChecker {
         String toolName = tool.name();
         String content = extractContent(toolName, args);
 
-        // Layer 0: Plan mode exceptions
+        // Plan mode permits edits only to the active plan, and does not run
+        // arbitrary shell commands whose side effects cannot be determined.
         if (mode == PermissionMode.PLAN) {
             if (PLAN_MODE_ALLOWED_TOOLS.contains(toolName)) {
                 return CheckResult.allow();
             }
             if ("WriteFile".equals(toolName) || "EditFile".equals(toolName)) {
                 String path = stringArg(args, "file_path", "");
-                if (path.contains(".codepaw/plans/")) {
+                if (isActivePlanFile(path)) {
                     return CheckResult.allow();
                 }
+            }
+            if (tool.category() == ToolCategory.WRITE || tool.category() == ToolCategory.COMMAND) {
+                return CheckResult.deny("Plan mode permits changes only to the active plan file");
             }
         }
 
@@ -177,6 +181,20 @@ public class PermissionChecker {
 
     public void addAllowAlwaysRule(String toolName, String content) {
         allowAlwaysRules.add(toolName + ":" + content);
+    }
+
+    private boolean isActivePlanFile(String path) {
+        if (path.isBlank() || planFilePath == null || planFilePath.isBlank() || projectRoot == null) return false;
+        try {
+            Path root = projectRoot.toAbsolutePath().normalize();
+            Path target = Path.of(path);
+            Path plan = Path.of(planFilePath);
+            target = (target.isAbsolute() ? target : root.resolve(target)).toAbsolutePath().normalize();
+            plan = (plan.isAbsolute() ? plan : root.resolve(plan)).toAbsolutePath().normalize();
+            return target.equals(plan);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     // --- Rule loading from YAML files ---

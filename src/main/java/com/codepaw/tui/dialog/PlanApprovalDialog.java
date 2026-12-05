@@ -131,7 +131,7 @@ public class PlanApprovalDialog {
                     return new DialogResult(Result.FEEDBACK, feedbackInput.toString());
                 }
             }
-            case "escape" -> {
+            case "esc", "escape" -> {
                 active = false;
                 return new DialogResult(Result.CANCEL, "");
             }

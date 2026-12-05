@@ -11,25 +11,19 @@ import java.util.Map;
 
 /**
  * Display-oriented message for the TUI chat view.
- * Roles: user, assistant, system, error, tool, tool_collapsed, tool_group, sub_agent, thinking.
+ * Roles: user, assistant, system, error, tool, tool_activity, sub_agent, thinking.
  */
 public class ChatMessage {
 
     public String role;
     public String content;
-    public List<ToolBlockInfo> toolGroup;
+    public List<String> toolDetails = List.of();
     public SubAgentBlockState subAgentBlock;
     public boolean expanded;
 
     public ChatMessage(String role, String content) {
         this.role = role;
         this.content = content;
-    }
-
-    public ChatMessage(String role, String content, List<ToolBlockInfo> toolGroup) {
-        this.role = role;
-        this.content = content;
-        this.toolGroup = toolGroup;
     }
 
     /**

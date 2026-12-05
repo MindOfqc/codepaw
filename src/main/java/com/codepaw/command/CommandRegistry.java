@@ -232,7 +232,7 @@ public class CommandRegistry {
                     String sub = (args == null || args.isBlank()) ? "info" : args.strip().split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
                     return switch (sub) {
                         case "info" -> ctx.sessionInfo().get();
-                        case "list" -> ctx.sessionInfo().get();
+                        case "list" -> ctx.sessionList().get();
 
                         default -> "Usage: /session [list|info]";
                     };

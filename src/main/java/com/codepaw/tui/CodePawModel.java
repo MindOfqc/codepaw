@@ -48,8 +48,10 @@ import com.williamcallahan.tui4j.compat.bubbletea.WindowSizeMessage;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -64,9 +66,11 @@ import java.util.concurrent.TimeUnit;
  */
 public class CodePawModel implements Model {
 
-    private static final String VERSION = "CodePaw v0.1.0";
+    private static final String VERSION = "v0.1.0";
+    private static final String[] PERMISSION_OPTIONS = {"Yes", "Yes, don't ask again", "No"};
 
     private static final Duration POLL_INTERVAL = Duration.ofMillis(50);
+    private static final Duration WINDOWS_RESIZE_INTERVAL = Duration.ofMillis(300);
 
     // ── Provider selection ───────────────────────────────────────────────
     private final List<ProviderConfig> providers;
@@ -89,7 +93,7 @@ public class CodePawModel implements Model {
     private final StringBuilder streamBuf;
     private final StringBuilder inputBuffer;
     private boolean streaming;
-    private boolean userHasSentMessage;
+    private boolean showWelcome = true;
 
     // ── Streaming infrastructure ─────────────────────────────────────────
     private BlockingQueue<AgentEvent> agentQueue;
@@ -159,7 +163,7 @@ public class CodePawModel implements Model {
     private final PlanApprovalDialog planApprovalDialog = new PlanApprovalDialog();
 
     // ── Tool blocks (accumulated during a turn, archived on TurnComplete) ──
-    private final List<ChatMessage.ToolBlockInfo> toolBlocks = new ArrayList<>();
+    private final Map<String, ChatMessage.ToolBlockInfo> toolBlocks = new LinkedHashMap<>();
     private ChatMessage.SubAgentBlockState activeSubAgent;
 
     // ── Sub-agent infrastructure ────────────────────────────────────────
@@ -178,11 +182,13 @@ public class CodePawModel implements Model {
     private volatile String mcpServerInfo = "";
 
     // ── Scroll tracking ─────────────────────────────────────────────────
-    private int scrollOffset;
-    private boolean userScrolled;
+    private int requestedTranscriptStart = -1;
+    private int visibleTranscriptStart;
+    private int transcriptPageSize = 1;
+    private int latestTranscriptStart;
 
     // ── Spinner ─────────────────────────────────────────────────────────
-    private static final String[] SPINNER_FRAMES = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
+    private static final String[] SPINNER_FRAMES = {"|", "/", "-", "\\"};
     private int spinnerFrame = 0;
 
     private String thinkingVerb = "";
@@ -199,6 +205,7 @@ public class CodePawModel implements Model {
     // ── Custom message for agent events ─────────────────────────────────
     public record AgentEventMessage() implements Message {}
     public record MailboxPollMessage() implements Message {}
+    private record WindowsResizePoll() implements Message {}
 
     public CodePawModel(List<ProviderConfig> providers, List<McpServerConfig> mcpServers,
                         List<HookConfig> hookConfigs) {
@@ -291,7 +298,14 @@ public class CodePawModel implements Model {
 
     @Override
     public Command init() {
-        return Command.checkWindowSize();
+        // The framework's resize signal is unavailable on Windows consoles.
+        return System.getProperty("os.name", "").startsWith("Windows")
+                ? Command.batch(Command.checkWindowSize(), scheduleResizePoll())
+                : Command.checkWindowSize();
+    }
+
+    private static Command scheduleResizePoll() {
+        return Command.tick(WINDOWS_RESIZE_INTERVAL, time -> new WindowsResizePoll());
     }
 
     @Override
@@ -303,9 +317,14 @@ public class CodePawModel implements Model {
 
         // ── Window resize ───────────────────────────────────────────────
         if (msg instanceof WindowSizeMessage wsm) {
-            this.width = wsm.width();
-            this.height = wsm.height();
+            // Some Windows pseudo-terminals briefly report 0 or 1 while their
+            // dimensions are being detected. Keep the last usable size.
+            if (wsm.width() > 1) this.width = wsm.width();
+            if (wsm.height() > 1) this.height = wsm.height();
             return UpdateResult.from(this);
+        }
+        if (msg instanceof WindowsResizePoll) {
+            return UpdateResult.from(this, Command.batch(Command.checkWindowSize(), scheduleResizePoll()));
         }
 
         // ── Ctrl+C / QuitMessage: interrupt streaming or quit ──────────
@@ -621,42 +640,31 @@ public class CodePawModel implements Model {
     }
 
     private String renderBanner() {
-        String modelName = selectedProvider != null ? selectedProvider.getModel() : "";
-        String workDir = System.getProperty("user.dir");
-        String shortVersion = VERSION.startsWith("CodePaw ")
-                ? VERSION.substring("CodePaw ".length())
-                : VERSION;
-        return Styles.banner.render("    /\\_/\\      ") +
-               Styles.brandTitle.render("CodePaw") + "  " + Styles.bannerDim.render(shortVersion) + "\n" +
-               Styles.mascotFace.render("   (") + Styles.mascotEyes.render(" o.o ") +
-               Styles.mascotFace.render(")     ") + Styles.bannerLabel.render("MODEL ") +
-               Styles.bannerModel.render(modelName) + "\n" +
-               Styles.banner.render("    > ^ <    ") + Styles.bannerLabel.render("PATH  ") +
-               Styles.bannerPath.render(workDir);
+        return new TerminalLayout(Math.min(width, 72), height).welcome(
+                VERSION, selectedProvider == null ? "Choose a provider" : modelName(),
+                System.getProperty("user.dir"));
+    }
+
+    private String modelName() {
+        return selectedProvider != null ? Objects.toString(selectedProvider.getModel(), "") : "";
     }
 
     private String viewProviderSelect() {
+        var layout = new TerminalLayout(width, height);
         var sb = new StringBuilder();
-        sb.append("\n");
         sb.append(renderBanner());
         sb.append("\n\n");
-        sb.append(Styles.selectLabel.render("  Select a Provider"));
-        sb.append("\n\n");
+        sb.append(layout.menuHeading("Select a provider"));
 
-        for (int i = 0; i < providers.size(); i++) {
+        int start = Math.max(0, providerCursor - layout.menuRows() + 1);
+        int end = Math.min(providers.size(), start + layout.menuRows());
+        for (int i = start; i < end; i++) {
             var p = providers.get(i);
-            String label = p.getName() + " (" + p.getModel() + ")";
-            if (i == providerCursor) {
-                sb.append(Styles.selectedItem.render("  ❯ " + label));
-            } else {
-                sb.append(Styles.normalItem.render("    " + label));
-            }
-            sb.append("\n");
+            sb.append(layout.choice(p.getName(), p.getModel(), i == providerCursor));
         }
 
         sb.append("\n");
-        sb.append(Styles.statusBar.render("  j/k to move · enter to select · ctrl+c to quit"));
-        sb.append("\n");
+        sb.append(layout.hints("↑/↓ or j/k move", "Enter select", "Ctrl+C quit"));
         return sb.toString();
     }
 
@@ -684,48 +692,37 @@ public class CodePawModel implements Model {
         // ctrl+o: toggle tool block fold/unfold
         if (key.equals("ctrl+o")) {
             for (var msg : chatMessages) {
-                if ("tool_group".equals(msg.role) || "tool_collapsed".equals(msg.role)
-                        || "sub_agent".equals(msg.role)) {
+                if (!msg.toolDetails.isEmpty() || "sub_agent".equals(msg.role)) {
                     msg.expanded = !msg.expanded;
                 }
             }
             return UpdateResult.from(this);
         }
 
-        // ctrl+j: insert newline without sending
-        if (key.equals("ctrl+j")) {
-            inputBuffer.append('\n');
-            return UpdateResult.from(this);
-        }
-
-        // escape during streaming: move agent to background
-        if (key.equals("escape") && streaming) {
-            chatMessages.add(new ChatMessage("system",
-                    "Agent moved to background. You will be notified when it completes."));
-            streaming = false;
-            agentQueue = null;
-            return UpdateResult.from(this);
-        }
-
-        // pgup/pgdown/home/end: viewport scrolling
+        // Scroll by rendered terminal rows, preserving the position in long messages.
         if (key.equals("pgup")) {
-            scrollOffset = Math.min(scrollOffset + Math.max(height - 6, 1), chatMessages.size());
-            userScrolled = true;
+            requestedTranscriptStart = Math.max(0, visibleTranscriptStart - transcriptPageSize);
             return UpdateResult.from(this);
         }
         if (key.equals("pgdown")) {
-            scrollOffset = Math.max(scrollOffset - Math.max(height - 6, 1), 0);
-            userScrolled = scrollOffset > 0;
+            int next = visibleTranscriptStart + transcriptPageSize;
+            requestedTranscriptStart = next >= latestTranscriptStart ? -1 : next;
             return UpdateResult.from(this);
         }
-        if (key.equals("home")) {
-            scrollOffset = Math.max(chatMessages.size() - 1, 0);
-            userScrolled = true;
+        if (key.equals("home") || key.equals("ctrl+home")) {
+            requestedTranscriptStart = 0;
             return UpdateResult.from(this);
         }
-        if (key.equals("end")) {
-            scrollOffset = 0;
-            userScrolled = false;
+        if (key.equals("end") || key.equals("ctrl+end")) {
+            requestedTranscriptStart = -1;
+            return UpdateResult.from(this);
+        }
+
+        // The composer is paused while a reply is streaming.
+        if (streaming) return UpdateResult.from(this);
+
+        if (key.equals("ctrl+j")) {
+            inputBuffer.append('\n');
             return UpdateResult.from(this);
         }
 
@@ -749,13 +746,13 @@ public class CodePawModel implements Model {
                     }
                     yield UpdateResult.from(this);
                 }
-                case "escape" -> {
+                case "esc", "escape" -> {
                     slashMenuOpen = false;
                     yield UpdateResult.from(this);
                 }
                 default -> {
                     if (key.equals("backspace") || key.equals("ctrl+h")) {
-                        if (!inputBuffer.isEmpty()) inputBuffer.deleteCharAt(inputBuffer.length() - 1);
+                        deleteLastInputCharacter();
                         updateSlashMenu();
                     } else {
                         char[] runes = kpm.runes();
@@ -785,10 +782,10 @@ public class CodePawModel implements Model {
                     atMenuOpen = false;
                     yield UpdateResult.from(this);
                 }
-                case "escape" -> { atMenuOpen = false; yield UpdateResult.from(this); }
+                case "esc", "escape" -> { atMenuOpen = false; yield UpdateResult.from(this); }
                 default -> {
                     if (key.equals("backspace") || key.equals("ctrl+h")) {
-                        if (!inputBuffer.isEmpty()) inputBuffer.deleteCharAt(inputBuffer.length() - 1);
+                        deleteLastInputCharacter();
                         updateAtMenu();
                     } else {
                         char[] runes = kpm.runes();
@@ -807,9 +804,6 @@ public class CodePawModel implements Model {
         // Enter sends a message or slash command
         if (key.equals("enter")) {
             if (inputBuffer.isEmpty()) return UpdateResult.from(this);
-            if (streaming) {
-                savePartialResponse();
-            }
             String text = inputBuffer.toString().trim();
             if (text.startsWith("/")) {
                 String[] parts = text.substring(1).split("\\s+", 2);
@@ -829,8 +823,8 @@ public class CodePawModel implements Model {
             return sendUserMessage();
         }
 
-        // History navigation (up/down when not streaming)
-        if (!streaming && (key.equals("up") || key.equals("down"))) {
+        // History navigation
+        if (key.equals("up") || key.equals("down")) {
             var entries = historyStore.getEntries();
             if (!entries.isEmpty()) {
                 if (key.equals("up")) {
@@ -862,7 +856,7 @@ public class CodePawModel implements Model {
         // Backspace (DEL 0x7F on Linux/macOS, BS 0x08 aka ctrl+h on Windows)
         if (key.equals("backspace") || key.equals("ctrl+h")) {
             if (!inputBuffer.isEmpty()) {
-                inputBuffer.deleteCharAt(inputBuffer.length() - 1);
+                deleteLastInputCharacter();
                 updateSlashMenu();
             }
             return UpdateResult.from(this);
@@ -962,9 +956,12 @@ public class CodePawModel implements Model {
         return switch (cmd.type()) {
             case LOCAL -> {
                 var ctx = buildCommandContext(args);
-                String output = cmdRegistry.execute(cmd.name(), ctx);
+                String output = "permission".equals(cmd.name()) && args.strip().startsWith("mode ")
+                        ? setPermissionMode(args.strip().substring(5).strip())
+                        : cmdRegistry.execute(cmd.name(), ctx);
                 if (output != null && !output.isEmpty()) {
                     chatMessages.add(new ChatMessage("system", output));
+                    showWelcome = false;
                 }
                 yield UpdateResult.from(this);
             }
@@ -973,6 +970,8 @@ public class CodePawModel implements Model {
                     case "clear" -> {
                         chatMessages.clear();
                         conversation = new ConversationManager();
+                        showWelcome = true;
+                        requestedTranscriptStart = -1;
                     }
                     case "compact" -> {
                         if (agent != null) {
@@ -1030,7 +1029,7 @@ public class CodePawModel implements Model {
                 if (args != null && !args.isEmpty()) displayText += " " + args;
                 chatMessages.add(new ChatMessage("user", displayText));
                 SessionManager.saveMessage(System.getProperty("user.dir"), sessionId, "user", displayText);
-                userHasSentMessage = true;
+                showWelcome = false;
 
                 if (prompt != null && !prompt.isBlank()) {
                     conversation.addUserMessage(prompt);
@@ -1066,6 +1065,23 @@ public class CodePawModel implements Model {
         };
     }
 
+    private String setPermissionMode(String value) {
+        if (permChecker == null) return "Permission settings are not available.";
+        PermissionMode mode = switch (value.toLowerCase(java.util.Locale.ROOT)) {
+            case "default" -> PermissionMode.DEFAULT;
+            case "acceptedits" -> PermissionMode.ACCEPT_EDITS;
+            case "plan" -> PermissionMode.PLAN;
+            case "bypasspermissions" -> PermissionMode.BYPASS;
+            default -> null;
+        };
+        if (mode == null) return "Usage: /permission mode <default|acceptEdits|plan|bypassPermissions>";
+        if (mode == PermissionMode.PLAN && permChecker.getMode() != PermissionMode.PLAN) {
+            prePlanMode = permChecker.getMode();
+        }
+        permChecker.setMode(mode);
+        return "Permission mode: " + mode.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
     private com.codepaw.command.CommandContext buildCommandContext(String args) {
         String workDir = System.getProperty("user.dir");
         String model = selectedProvider != null ? selectedProvider.getModel() : "unknown";
@@ -1079,6 +1095,17 @@ public class CodePawModel implements Model {
                 () -> memoryManager != null ? memoryManager.getMemories() : java.util.List.of(),
                 () -> { if (memoryManager != null) memoryManager.clear(); },
                 () -> sessionId != null ? "Session: " + sessionId : "No active session",
+                () -> {
+                    var sessions = SessionManager.listSessions(workDir);
+                    if (sessions.isEmpty()) return "No saved sessions.";
+                    var result = new StringBuilder("Saved sessions:\n");
+                    for (var session : sessions) {
+                        result.append("  ").append(session.id()).append("  ")
+                                .append(session.messageCount()).append(" messages  ")
+                                .append(session.firstMessage().replace('\n', ' ')).append('\n');
+                    }
+                    return result.toString();
+                },
                 () -> skillCatalog != null
                         ? skillCatalog.list().stream().map(s -> s.name()).toList()
                         : java.util.List.of(),
@@ -1086,11 +1113,17 @@ public class CodePawModel implements Model {
         );
     }
 
+    private void deleteLastInputCharacter() {
+        if (inputBuffer.isEmpty()) return;
+        var characters = java.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT);
+        characters.setText(inputBuffer.toString());
+        inputBuffer.setLength(characters.preceding(inputBuffer.length()));
+    }
+
     private UpdateResult<CodePawModel> sendUserMessage() {
         String userText = inputBuffer.toString().trim();
         inputBuffer.setLength(0);
-        userScrolled = false;
-        scrollOffset = 0;
+        requestedTranscriptStart = -1;
 
         if (userText.isEmpty()) {
             return UpdateResult.from(this);
@@ -1101,7 +1134,7 @@ public class CodePawModel implements Model {
         }
 
         chatMessages.add(new ChatMessage("user", userText));
-        userHasSentMessage = true;
+        showWelcome = false;
         conversation.addUserMessage(userText);
         SessionManager.saveMessage(System.getProperty("user.dir"), sessionId, "user", userText);
         historyStore.append(userText);
@@ -1163,51 +1196,28 @@ public class CodePawModel implements Model {
                 case AgentEvent.ThinkingText e -> {}
                 case AgentEvent.ThinkingComplete e -> {}
                 case AgentEvent.ToolUseEvent e -> {
-                    boolean found = false;
-                    for (int i = 0; i < toolBlocks.size(); i++) {
-                        if (toolBlocks.get(i).toolName().equals(e.toolName())
-                                && toolBlocks.get(i).args() == null) {
-                            toolBlocks.set(i, new ChatMessage.ToolBlockInfo(
-                                    e.toolName(), e.args(), null, false, 0, false, true));
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        toolBlocks.add(new ChatMessage.ToolBlockInfo(
-                                e.toolName(), e.args(), null, false, 0, false, true));
-                    }
+                    commitAssistantText();
+                    toolBlocks.put(e.toolId(), new ChatMessage.ToolBlockInfo(
+                            e.toolName(), e.args(), null, false, 0, false, true));
                 }
                 case AgentEvent.ToolResultEvent e -> {
-                    for (int i = 0; i < toolBlocks.size(); i++) {
-                        var tb = toolBlocks.get(i);
-                        if (tb.toolName().equals(e.toolName()) && tb.loading()) {
-                            toolBlocks.set(i, new ChatMessage.ToolBlockInfo(
-                                    e.toolName(), tb.args(), e.output(), e.isError(),
-                                    e.elapsed(), true, false));
-                            break;
-                        }
+                    var block = toolBlocks.get(e.toolId());
+                    if (block != null) {
+                        toolBlocks.put(e.toolId(), new ChatMessage.ToolBlockInfo(
+                                block.toolName(), block.args(), e.output(), e.isError(),
+                                e.elapsed(), true, false));
                     }
                 }
                 case AgentEvent.TurnComplete e -> {
-                    if (!streamBuf.isEmpty()) {
-                        chatMessages.add(new ChatMessage("assistant", streamBuf.toString()));
-                        streamBuf.setLength(0);
-                    }
+                    commitAssistantText();
                     commitToolBlocks();
                 }
                 case AgentEvent.LoopComplete e -> {
                     loopDone = true;
-                    if (!streamBuf.isEmpty()) {
-                        chatMessages.add(new ChatMessage("assistant", streamBuf.toString()));
-                        SessionManager.saveMessage(System.getProperty("user.dir"), sessionId, "assistant", streamBuf.toString());
-                        streamBuf.setLength(0);
-                    }
+                    commitAssistantText();
                     commitToolBlocks();
                     double totalTime = (System.currentTimeMillis() - thinkingStartMs) / 1000.0;
-                    String pastVerb = SpinnerVerbs.pastTense(thinkingVerb);
-                    chatMessages.add(new ChatMessage("thinking",
-                            "✻ %s for %.1fs".formatted(pastVerb, totalTime)));
+                    chatMessages.add(new ChatMessage("thinking", "· %.1fs elapsed".formatted(totalTime)));
                     fireHook(HookEngine.EventName.TURN_END, null, null);
                 }
                 case AgentEvent.UsageEvent e -> {
@@ -1235,10 +1245,6 @@ public class CodePawModel implements Model {
                     askUserFuture = e.future();
                 }
             }
-        }
-
-        if (!userScrolled) {
-            scrollOffset = 0;
         }
 
         if (loopDone) {
@@ -1367,13 +1373,25 @@ public class CodePawModel implements Model {
         return COLLAPSIBLE_TOOLS.contains(name);
     }
 
+    private void commitAssistantText() {
+        if (streamBuf.isEmpty()) return;
+        String text = streamBuf.toString();
+        chatMessages.add(new ChatMessage("assistant", text));
+        SessionManager.saveMessage(System.getProperty("user.dir"), sessionId, "assistant", text);
+        streamBuf.setLength(0);
+    }
+
     private void commitToolBlocks() {
         if (toolBlocks.isEmpty()) return;
 
-        var visibleTools = new ArrayList<ChatMessage.ToolBlockInfo>();
         var collapsedTools = new ArrayList<ChatMessage.ToolBlockInfo>();
 
-        for (var tb : toolBlocks) {
+        for (var tb : toolBlocks.values()) {
+            if (isCollapsibleTool(tb.toolName())) {
+                collapsedTools.add(tb);
+                continue;
+            }
+            commitCollapsedTools(collapsedTools);
             if ("Agent".equals(tb.toolName()) && activeSubAgent != null) {
                 if (!activeSubAgent.done) {
                     activeSubAgent.done = true;
@@ -1387,45 +1405,53 @@ public class CodePawModel implements Model {
                 msg.expanded = false;
                 chatMessages.add(msg);
                 activeSubAgent = null;
-            } else if (isCollapsibleTool(tb.toolName())) {
-                collapsedTools.add(tb);
             } else {
-                visibleTools.add(tb);
+                commitToolActivity(renderToolBlockText(tb), List.of());
             }
         }
 
-        for (var tb : visibleTools) {
-            chatMessages.add(new ChatMessage("tool_visible",
-                    renderToolBlockText(tb), List.of(tb)));
-        }
-
-        if (!collapsedTools.isEmpty()) {
-            var msg = new ChatMessage("tool_collapsed", null, new ArrayList<>(collapsedTools));
-            msg.expanded = false;
-            chatMessages.add(msg);
-        }
-
+        commitCollapsedTools(collapsedTools);
         toolBlocks.clear();
+    }
+
+    private void commitCollapsedTools(List<ChatMessage.ToolBlockInfo> tools) {
+        if (tools.isEmpty()) return;
+        commitToolActivity(renderToolGroupSummary(tools), tools.stream()
+                .map(CodePawModel::renderToolBlockText).toList());
+        tools.clear();
+    }
+
+    private void commitToolActivity(String summary, List<String> details) {
+        var activity = new SessionManager.ToolActivity(summary, details);
+        addToolActivity(activity);
+        SessionManager.saveToolActivity(System.getProperty("user.dir"), sessionId, activity);
+    }
+
+    private void addToolActivity(SessionManager.ToolActivity activity) {
+        if (activity == null || activity.summary() == null) return;
+        var message = new ChatMessage("tool_activity", activity.summary());
+        if (activity.details() != null) message.toolDetails = activity.details();
+        chatMessages.add(message);
     }
 
     private void savePartialResponse() {
         if (!streamBuf.isEmpty()) {
-            chatMessages.add(new ChatMessage("assistant", streamBuf.toString()));
             conversation.addAssistantMessage(streamBuf.toString());
-            SessionManager.saveMessage(System.getProperty("user.dir"), sessionId, "assistant", streamBuf.toString());
-            streamBuf.setLength(0);
+            commitAssistantText();
         }
         commitToolBlocks();
         chatMessages.add(new ChatMessage("system", "(response interrupted)"));
         streaming = false;
         agentQueue = null;
-        userScrolled = false;
-        scrollOffset = 0;
+        requestedTranscriptStart = -1;
     }
 
     private static String renderToolBlockText(ChatMessage.ToolBlockInfo tb) {
         String title = formatToolTitle(tb.toolName(),
                 tb.args() != null ? tb.args() : Map.of());
+        if (tb.loading()) {
+            return "– " + title + " (unfinished)";
+        }
         if (tb.isError()) {
             return "✗ %s (%.1fs)".formatted(title, tb.elapsed());
         }
@@ -1435,27 +1461,32 @@ public class CodePawModel implements Model {
     private static String renderToolGroupSummary(List<ChatMessage.ToolBlockInfo> tools) {
         double totalElapsed = 0;
         int errors = 0;
+        int unfinished = 0;
         for (var tb : tools) {
             totalElapsed += tb.elapsed();
             if (tb.isError()) errors++;
+            if (tb.loading()) unfinished++;
         }
-        if (errors > 0) {
-            return "● Done (%d tool uses · %d errors · %.1fs)".formatted(
-                    tools.size(), errors, totalElapsed);
-        }
-        return "● Done (%d tool uses · %.1fs)".formatted(tools.size(), totalElapsed);
+        String marker = errors > 0 ? "✗" : (unfinished > 0 ? "–" : "✓");
+        String calls = tools.size() + (tools.size() == 1 ? " call" : " calls");
+        String failed = errors > 0 ? "  ·  " + errors + " failed" : "";
+        String pending = unfinished > 0 ? "  ·  " + unfinished + " unfinished" : "";
+        return "%s Tools  ·  %s%s%s  ·  %.1fs".formatted(marker, calls, failed, pending, totalElapsed);
     }
 
     private String renderToolBlock(ChatMessage.ToolBlockInfo tb) {
         String title = formatToolTitle(tb.toolName(),
                 tb.args() != null ? tb.args() : Map.of());
         if (tb.loading()) {
-            return Styles.toolRunning.render("  ● %s …".formatted(title));
+            return Styles.separator.render("  │ ") + Styles.toolRunning.render("◌ %s …".formatted(title));
         }
-        if (tb.isError()) {
-            return Styles.toolError.render("  ✗ %s — error (%.1fs)".formatted(title, tb.elapsed()));
-        }
-        return Styles.toolDone.render("  ✓ %s (%.1fs)".formatted(title, tb.elapsed()));
+        return renderToolResult(renderToolBlockText(tb));
+    }
+
+    private static String renderToolResult(String text) {
+        var style = text.startsWith("✗") ? Styles.toolError
+                : (text.startsWith("✓") ? Styles.toolDone : Styles.toolDetail);
+        return Styles.separator.render("  │ ") + style.render(text);
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -1665,9 +1696,9 @@ public class CodePawModel implements Model {
     private UpdateResult<CodePawModel> handleResumeKey(KeyPressMessage kpm) {
         String key = kpm.key();
         return switch (key) {
-            case "up", "k" -> { if (resumeCursor > 0) resumeCursor--; yield UpdateResult.from(this); }
-            case "down", "j" -> { if (resumeCursor < resumeFiltered.size() - 1) resumeCursor++; yield UpdateResult.from(this); }
-            case "escape" -> { state = AppState.CHAT; yield UpdateResult.from(this); }
+            case "up" -> { if (resumeCursor > 0) resumeCursor--; yield UpdateResult.from(this); }
+            case "down" -> { if (resumeCursor < resumeFiltered.size() - 1) resumeCursor++; yield UpdateResult.from(this); }
+            case "esc", "escape" -> { state = AppState.CHAT; yield UpdateResult.from(this); }
             case "enter" -> {
                 if (!resumeFiltered.isEmpty()) {
                     var session = resumeFiltered.get(resumeCursor);
@@ -1681,33 +1712,20 @@ public class CodePawModel implements Model {
                             System.getProperty("user.dir"), sessionId);
                     if (agent != null) agent.setFileHistory(fileHistory);
 
-                    // Compaction-aware rebuild: when the session has a
-                    // compact_boundary, the live conversation is the compacted
-                    // state (summary + kept tail + messages appended after the
-                    // boundary); the pre-compaction prefix stays in the file for
-                    // audit but is not replayed. Without a boundary (old sessions)
-                    // everything replays verbatim.
+                    // The model resumes from compacted context while the screen
+                    // shows the original transcript in chronological order.
                     conversation = SessionManager.rebuildConversation(messages);
-                    var scan = SessionManager.findLastCompactBoundary(messages);
                     chatMessages.clear();
-                    if (scan.found()) {
-                        chatMessages.add(new ChatMessage("user", scan.boundary().summary()));
-                        for (var k : scan.boundary().keep()) {
-                            chatMessages.add(new ChatMessage(k.role(), k.content()));
-                        }
-                        for (var msg : scan.after()) {
+                    showWelcome = false;
+                    requestedTranscriptStart = -1;
+                    for (var msg : messages) {
+                        if (msg.isToolActivity()) {
+                            addToolActivity(SessionManager.readToolActivity(msg));
+                        } else if (!msg.isCompactBoundary()) {
                             chatMessages.add(new ChatMessage(msg.role(), msg.content()));
                         }
-                        chatMessages.add(new ChatMessage("system",
-                                "Resumed session %s from compacted state (summary + %d kept + %d newer messages)"
-                                        .formatted(session.id(), scan.boundary().keep().size(), scan.after().size())));
-                    } else {
-                        for (var msg : messages) {
-                            chatMessages.add(new ChatMessage(msg.role(), msg.content()));
-                        }
-                        chatMessages.add(new ChatMessage("system",
-                                "Resumed session " + session.id() + " (%d messages)".formatted(messages.size())));
                     }
+                    chatMessages.add(new ChatMessage("system", "Resumed session " + session.id()));
                 }
                 state = AppState.CHAT;
                 yield UpdateResult.from(this);
@@ -1744,42 +1762,31 @@ public class CodePawModel implements Model {
     }
 
     private String viewResume() {
-        var sb = new StringBuilder();
-        sb.append(renderBanner());
-        sb.append("\n\n");
-        sb.append(Styles.selectLabel.render("  Resume a Session"));
-        sb.append("\n");
-        if (!resumeSearch.isEmpty()) {
-            sb.append(Styles.statusBar.render("  Search: " + resumeSearch + "█"));
-            sb.append("\n");
-        }
-        sb.append("\n");
+        var layout = new TerminalLayout(width, height);
+        var sb = new StringBuilder(layout.menuHeading("Resume a Session"));
+        sb.append(layout.hints(resumeSearch.isEmpty() ? "Type to search" : "Search: " + resumeSearch + "▏"));
+        sb.append('\n');
 
         if (resumeFiltered.isEmpty()) {
-            sb.append(Styles.statusBar.render("  No sessions found."));
-            sb.append("\n");
+            sb.append(layout.hints("No matching sessions."));
         } else {
-            int start = Math.max(0, resumeCursor - 5);
-            int end = Math.min(resumeFiltered.size(), start + 12);
+            int visible = Math.clamp((height - 5) / 2, 1, 8);
+            int start = Math.max(0, resumeCursor - visible + 1);
+            int end = Math.min(resumeFiltered.size(), start + visible);
             for (int i = start; i < end; i++) {
-                var s = resumeFiltered.get(i);
-                String marker = i == resumeCursor ? " ❯ " : "   ";
-                var style = i == resumeCursor ? Styles.selectedItem : Styles.normalItem;
-                String preview = s.firstMessage().length() > 50
-                        ? s.firstMessage().substring(0, 47) + "..."
-                        : s.firstMessage();
-                String meta = "%s · %d msgs".formatted(s.id(), s.messageCount());
-                sb.append(style.render(marker + preview));
-                sb.append("\n");
-                sb.append(Styles.statusBar.render("     " + meta));
-                sb.append("\n");
+                var session = resumeFiltered.get(i);
+                String preview = session.firstMessage().replaceAll("\\s+", " ").strip();
+                if (preview.isEmpty()) preview = "Untitled session";
+                sb.append(layout.choice(preview, "", i == resumeCursor));
+                String count = session.messageCount() + (session.messageCount() == 1 ? " message" : " messages");
+                sb.append(layout.hints("  " + session.id() + "  ·  " + count));
+            }
+            if (end - start < resumeFiltered.size()) {
+                sb.append(layout.hints("%d–%d/%d".formatted(start + 1, end, resumeFiltered.size())));
             }
         }
-
-        sb.append("\n");
-        sb.append(Styles.statusBar.render("  j/k to move · enter to resume · escape to cancel · type to search"));
-        sb.append("\n");
-        return sb.toString();
+        sb.append(layout.hints("↑/↓ move", "Enter resume", "Esc close"));
+        return layout.paint(sb.toString().stripTrailing());
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -1802,7 +1809,7 @@ public class CodePawModel implements Model {
                 pendingPermission = null;
                 yield UpdateResult.from(this);
             }
-            case "escape" -> {
+            case "esc", "escape" -> {
                 if (pendingPermission != null) pendingPermission.complete(PermissionResponse.DENY);
                 permDialog = false;
                 pendingPermission = null;
@@ -1820,7 +1827,7 @@ public class CodePawModel implements Model {
         String key = kpm.key();
         if (rewindPhase == 0) {
             return switch (key) {
-                case "escape" -> { rewindDialog = false; yield UpdateResult.from(this); }
+                case "esc", "escape" -> { rewindDialog = false; yield UpdateResult.from(this); }
                 case "up", "k" -> { if (rewindCursor > 0) rewindCursor--; yield UpdateResult.from(this); }
                 case "down", "j" -> { if (rewindCursor < rewindSnapshots.size() - 1) rewindCursor++; yield UpdateResult.from(this); }
                 case "enter" -> { rewindPhase = 1; rewindOptionCursor = 0; yield UpdateResult.from(this); }
@@ -1829,7 +1836,7 @@ public class CodePawModel implements Model {
         }
         // Phase 1: option selection
         return switch (key) {
-            case "escape" -> { rewindPhase = 0; yield UpdateResult.from(this); }
+                case "esc", "escape" -> { rewindPhase = 0; yield UpdateResult.from(this); }
             case "up", "k" -> { if (rewindOptionCursor > 0) rewindOptionCursor--; yield UpdateResult.from(this); }
             case "down", "j" -> { if (rewindOptionCursor < REWIND_OPTIONS.length - 1) rewindOptionCursor++; yield UpdateResult.from(this); }
             case "enter" -> executeRewindOption();
@@ -1891,33 +1898,21 @@ public class CodePawModel implements Model {
     // ────────────────────────────────────────────────────────────────────
 
     private String viewChat() {
+        var layout = new TerminalLayout(width, height);
         var sb = new StringBuilder();
-        boolean hasMessages = !chatMessages.isEmpty() || streaming;
+        boolean dialogOpen = permDialog || rewindDialog
+                || askUserDialogState.isActive() || planApprovalDialog.isActive();
 
-        if (!hasMessages || !userHasSentMessage) {
-            sb.append(renderBanner());
-            sb.append("\n\n");
-        }
-
-        // ── Messages (with scroll support) ──────────────────────────────
-        int startIdx = 0;
-        int endIdx = chatMessages.size();
-        if (scrollOffset > 0) {
-            endIdx = Math.max(0, chatMessages.size() - scrollOffset);
-            startIdx = Math.max(0, endIdx - Math.max(height - 8, 5));
-        }
-
-        for (int idx = startIdx; idx < endIdx; idx++) {
-            var msg = chatMessages.get(idx);
+        for (var msg : chatMessages) {
             switch (msg.role) {
                 case "user" -> {
-                    sb.append(Styles.prompt.render("❯ "));
-                    sb.append(Styles.userText.render(msg.content));
+                    sb.append(Styles.prompt.render("❯ You")).append('\n');
+                    sb.append(layout.transcriptText(msg.content));
                     sb.append("\n\n");
                 }
                 case "assistant" -> {
-                    sb.append(Styles.aiMarker.render("● "));
-                    sb.append(MarkdownRenderer.render(msg.content, width));
+                    sb.append(Styles.aiMarker.render("✦ CodePaw")).append('\n');
+                    sb.append(MarkdownRenderer.render(msg.content, layout.contentWidth()));
                     sb.append("\n");
                 }
                 case "thinking" -> {
@@ -1934,47 +1929,15 @@ public class CodePawModel implements Model {
                     sb.append(Styles.toolRunning.render("  " + msg.content));
                     sb.append("\n");
                 }
-                case "tool_visible" -> {
-                    sb.append("  ");
-                    if (msg.content != null && msg.content.startsWith("✗")) {
-                        sb.append(Styles.toolError.render(msg.content));
+                case "tool_activity" -> {
+                    if (msg.expanded && !msg.toolDetails.isEmpty()) {
+                        for (String detail : msg.toolDetails) {
+                            sb.append(renderToolResult(detail)).append('\n');
+                        }
                     } else {
-                        sb.append(Styles.toolDone.render(msg.content));
-                    }
-                    sb.append("\n");
-                }
-                case "tool_collapsed" -> {
-                    if (msg.toolGroup != null) {
-                        if (msg.expanded) {
-                            for (var tb : msg.toolGroup) {
-                                sb.append("  ");
-                                String text = renderToolBlockText(tb);
-                                sb.append(tb.isError()
-                                        ? Styles.toolError.render(text)
-                                        : Styles.toolDone.render(text));
-                                sb.append("\n");
-                            }
-                        } else {
-                            sb.append(Styles.toolDone.render("  " + renderToolGroupSummary(msg.toolGroup)));
-                            sb.append(Styles.toolDetail.render("  (ctrl+o to expand)"));
-                            sb.append("\n");
-                        }
-                    }
-                }
-                case "tool_group" -> {
-                    if (msg.expanded && msg.toolGroup != null) {
-                        for (var tb : msg.toolGroup) {
-                            sb.append("  ");
-                            String text = renderToolBlockText(tb);
-                            sb.append(tb.isError()
-                                    ? Styles.toolError.render(text)
-                                    : Styles.toolDone.render(text));
-                            sb.append("\n");
-                        }
-                    } else if (msg.toolGroup != null) {
-                        sb.append(Styles.toolDone.render("  " + renderToolGroupSummary(msg.toolGroup)));
-                        sb.append(Styles.toolDetail.render("  (ctrl+o to expand)"));
-                        sb.append("\n");
+                        sb.append(renderToolResult(msg.content));
+                        if (!msg.toolDetails.isEmpty()) sb.append(Styles.toolDetail.render("  Ctrl+O details"));
+                        sb.append('\n');
                     }
                 }
                 case "sub_agent" -> {
@@ -1983,8 +1946,7 @@ public class CodePawModel implements Model {
                     }
                 }
                 case "system" -> {
-                    sb.append(Styles.system.render("  " + msg.content));
-                    sb.append("\n");
+                    sb.append(Styles.system.render(layout.transcriptText(msg.content))).append("\n");
                 }
                 case "error" -> {
                     sb.append(Styles.error.render("  ✖ " + msg.content));
@@ -1998,7 +1960,7 @@ public class CodePawModel implements Model {
         }
 
         // ── Active tool blocks (in progress) ────────────────────────────
-        for (var tb : toolBlocks) {
+        for (var tb : toolBlocks.values()) {
             if ("Agent".equals(tb.toolName()) && activeSubAgent != null) {
                 continue;
             }
@@ -2013,13 +1975,12 @@ public class CodePawModel implements Model {
 
         // ── Streaming buffer (in-progress text) ─────────────────────────
         if (streaming && !streamBuf.isEmpty()) {
-            sb.append(Styles.aiMarker.render("● "));
-            sb.append(Styles.streamingText.render(streamBuf.toString()));
-            sb.append("\n");
+            sb.append(Styles.aiMarker.render("✦ CodePaw")).append('\n');
+            sb.append(MarkdownRenderer.render(streamBuf.toString(), layout.contentWidth()));
         }
 
         // ── Persistent spinner (runs until LoopComplete) ─────────────────
-        if (streaming) {
+        if (streaming && !dialogOpen) {
             double elapsed = (System.currentTimeMillis() - thinkingStartMs) / 1000.0;
             String frame = SPINNER_FRAMES[spinnerFrame % SPINNER_FRAMES.length];
             sb.append(Styles.thinking.render("  %s %s…  (%.0fs)".formatted(frame, thinkingVerb, elapsed)));
@@ -2028,27 +1989,14 @@ public class CodePawModel implements Model {
             sb.append(renderTeammateTree());
         }
 
+        String transcript = sb.toString();
+        sb.setLength(0);
+
         // ── Permission dialog overlay ────────────────────────────────────
         if (permDialog) {
             sb.append("\n");
-            sb.append(Styles.permBorder.render("  ┌─ Permission Required ─────────────────┐"));
-            sb.append("\n");
-            sb.append(Styles.permBorder.render("  │ "));
-            sb.append(permToolName);
-            sb.append("\n");
-            sb.append(Styles.permDim.render("  │ " + permDesc));
-            sb.append("\n");
-            sb.append(Styles.permBorder.render("  │"));
-            sb.append("\n");
-            String[] options = {"Yes", "Yes, don't ask again", "No"};
-            for (int i = 0; i < options.length; i++) {
-                String marker = i == permCursor ? " ❯ " : "   ";
-                var style = i == permCursor ? Styles.selectedItem : Styles.normalItem;
-                sb.append(style.render("  │" + marker + options[i]));
-                sb.append("\n");
-            }
-            sb.append(Styles.permBorder.render("  └─────────────────────────────────────────┘"));
-            sb.append("\n");
+            sb.append(layout.permission(permToolName, permDesc, PERMISSION_OPTIONS, permCursor));
+            sb.append(layout.hints("↑/↓", "Enter confirm", "Esc deny"));
         }
 
         // ── Rewind dialog overlay ────────────────────────────────────────
@@ -2106,114 +2054,80 @@ public class CodePawModel implements Model {
             sb.append(planApprovalDialog.render());
         }
 
-        // ── Separator ───────────────────────────────────────────────────
-        String sep = "─".repeat(Math.max(width - 2, 20));
-        sb.append(Styles.separator.render(sep));
-        sb.append("\n");
-
-        // ── Input area ──────────────────────────────────────────────────
-        if (streaming) {
-            // Input disabled during streaming; spinner is in chat content above
-        } else {
-            if (inputBuffer.isEmpty()) {
-                sb.append(Styles.prompt.render("❯ "));
-                sb.append(Styles.placeholder.render("Send a message..."));
-                sb.append("\n");
-            } else {
-                String[] inputLines = inputBuffer.toString().split("\n", -1);
-                for (int i = 0; i < inputLines.length; i++) {
-                    if (i == 0) {
-                        sb.append(Styles.prompt.render("❯ "));
-                    } else {
-                        sb.append("  ");
-                    }
-                    sb.append(inputLines[i]);
-                    if (i == inputLines.length - 1) sb.append("█");
-                    sb.append("\n");
-                }
-            }
-        }
-        if (streaming) sb.append("\n");
-
-        // ── Slash menu (below input) ─────────────────────────────────────
-        if (slashMenuOpen && !slashMatches.isEmpty()) {
-            for (int i = 0; i < slashMatches.size() && i < 8; i++) {
-                var cmd = slashMatches.get(i);
-                String marker = i == slashCursor ? " ❯ " : "   ";
-                var style = i == slashCursor ? Styles.selectedItem : Styles.normalItem;
-                sb.append(style.render(marker + "/" + cmd.name() + " — " + cmd.description()));
-                sb.append("\n");
-            }
+        if (dialogOpen) {
+            return renderChatWindow(layout, transcript, sb.toString(), false);
         }
 
-        // ── @ file menu (below input) ────────────────────────────────────
-        if (atMenuOpen && !atMatches.isEmpty()) {
-            for (int i = 0; i < atMatches.size() && i < 8; i++) {
-                String marker = i == atCursor ? " ❯ " : "   ";
-                var style = i == atCursor ? Styles.selectedItem : Styles.normalItem;
-                sb.append(style.render(marker + "@" + atMatches.get(i)));
-                sb.append("\n");
-            }
-        }
+        sb.append(layout.composer(inputBuffer.toString(), streaming));
+        appendComposerMenu(sb, layout);
 
-        // ── Status bar ──────────────────────────────────────────────────
-        sb.append(Styles.separator.render("─".repeat(Math.max(width, 20))));
-        sb.append("\n");
-
-        String modeStr;
-        var modeStyle = Styles.modeDefault;
-        if (permChecker != null) {
-            var mode = permChecker.getMode();
-            modeStr = switch (mode) {
-                case DEFAULT -> "default";
-                case ACCEPT_EDITS -> "accept-edits";
-                case PLAN -> "plan";
-                case BYPASS -> "YOLO";
-            };
-            modeStyle = switch (mode) {
-                case DEFAULT -> Styles.modeDefault;
-                case ACCEPT_EDITS -> Styles.modeAcceptEdits;
-                case PLAN -> Styles.modePlan;
-                case BYPASS -> Styles.modeBypass;
-            };
-        } else {
-            modeStr = "default";
-        }
-
-        String left = modeStyle.render("  " + modeStr);
-        if (permChecker != null && permChecker.getMode() != PermissionMode.DEFAULT) {
-            left += Styles.toolDetail.render(" (shift+tab)");
-        }
-
-        // Active teammates indicator
+        var mode = permChecker != null ? permChecker.getMode() : PermissionMode.DEFAULT;
         long activeTeammates = teamManager.getAllTeammateProgress().stream()
                 .filter(p -> "running".equals(p.getStatus()))
                 .count();
-        String teammateStr = "";
-        if (activeTeammates > 0) {
-            teammateStr = " · " + activeTeammates + " teammate" + (activeTeammates > 1 ? "s" : "");
-            left += Styles.cyan(teammateStr);
+        sb.append(layout.status(mode, modelName(), mcpConnecting, activeTeammates));
+        if (streaming) {
+            sb.append(layout.hints("Ctrl+C interrupt", "Ctrl+O tool details"));
+        } else if (slashMenuOpen || atMenuOpen) {
+            sb.append(layout.hints("↑/↓ choose", "Enter select", "Esc close"));
+        } else {
+            sb.append(layout.hints("/ commands", "@ files", "Shift+Tab mode", "Ctrl+J newline"));
+        }
+        return renderChatWindow(layout, transcript, sb.toString(), true);
+    }
+
+    private String renderChatWindow(TerminalLayout layout, String transcript, String footer, boolean showHeader) {
+        var footerRows = layout.screenRows(footer);
+        var transcriptRows = layout.screenRows(transcript);
+        int room = Math.max(0, height - footerRows.size());
+
+        String banner = "";
+        if (showHeader && showWelcome && !streaming && room > 0) {
+            var bannerRows = layout.screenRows(renderBanner());
+            if (bannerRows.size() + transcriptRows.size() < room) {
+                banner = String.join("\n", bannerRows) + "\n\n";
+                room -= bannerRows.size() + 1;
+            }
         }
 
-        var rightParts = new StringBuilder();
-        if (mcpConnecting) {
-            rightParts.append(Styles.modePlan.render("MCP connecting… "));
-        }
-        String modelStr = selectedProvider != null ? selectedProvider.getModel() : "";
-        if (!modelStr.isEmpty()) {
-            rightParts.append(Styles.statusItem.render(modelStr));
-        }
+        boolean showScrollHint = showHeader && transcriptRows.size() > room && room >= 2;
+        transcriptPageSize = Math.max(1, room - (showScrollHint ? 1 : 0));
+        latestTranscriptStart = Math.max(0, transcriptRows.size() - transcriptPageSize);
+        visibleTranscriptStart = requestedTranscriptStart < 0 || !showHeader
+                ? latestTranscriptStart : Math.min(requestedTranscriptStart, latestTranscriptStart);
 
-        int leftLen = modeStr.length() + 2 + (permChecker != null
-                && permChecker.getMode() != PermissionMode.DEFAULT ? 12 : 0)
-                + teammateStr.length();
-        int rightLen = (mcpConnecting ? 17 : 0) + modelStr.length();
-        int gap = Math.max(width - leftLen - rightLen - 2, 2);
-        sb.append(left);
-        sb.append(" ".repeat(gap));
-        sb.append(rightParts);
-        sb.append("\n");
+        var view = new StringBuilder(banner);
+        if (room > 0 && !transcriptRows.isEmpty()) {
+            int end = Math.min(transcriptRows.size(), visibleTranscriptStart + transcriptPageSize);
+            for (int row = visibleTranscriptStart; row < end; row++) {
+                view.append(transcriptRows.get(row)).append('\n');
+            }
+            if (showScrollHint) {
+                view.append(layout.hints("%d–%d/%d".formatted(visibleTranscriptStart + 1, end, transcriptRows.size()),
+                        "PgUp/PgDn", "End latest"));
+            }
+        }
+        return layout.paint(view.append(String.join("\n", footerRows)).toString());
+    }
 
-        return sb.toString();
+    private void appendComposerMenu(StringBuilder sb, TerminalLayout layout) {
+        if (streaming) return;
+        int visible = layout.menuRows();
+        if (slashMenuOpen && !slashMatches.isEmpty()) {
+            sb.append(layout.menuHeading("Commands"));
+            int start = Math.max(0, slashCursor - visible + 1);
+            int end = Math.min(slashMatches.size(), start + visible);
+            for (int i = start; i < end; i++) {
+                var cmd = slashMatches.get(i);
+                sb.append(layout.choice("/" + cmd.name(), cmd.description(), i == slashCursor));
+            }
+        } else if (atMenuOpen && !atMatches.isEmpty()) {
+            sb.append(layout.menuHeading("Attach a file"));
+            int start = Math.max(0, atCursor - visible + 1);
+            int end = Math.min(atMatches.size(), start + visible);
+            for (int i = start; i < end; i++) {
+                sb.append(layout.choice("@" + atMatches.get(i), "", i == atCursor));
+            }
+        }
     }
 }

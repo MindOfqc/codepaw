@@ -28,12 +28,13 @@ public class SessionManager {
      * are unaffected (append-only, backward-compatible).
      */
     public static final String TYPE_COMPACT_BOUNDARY = "compact_boundary";
+    private static final String TYPE_TOOL_ACTIVITY = "tool_activity";
 
     /**
      * A session record. {@code type} distinguishes record kinds: empty/null (the
      * default) means a plain conversation message; {@link #TYPE_COMPACT_BOUNDARY}
-     * means {@code content} is a {@link CompactBoundary} JSON blob written by
-     * {@link #saveCompactBoundary}.
+     * means {@code content} contains a serialized {@link CompactBoundary}.
+     * Tool activity records contain a serialized {@link ToolActivity} for the TUI.
      */
     public record SessionMessage(String role, String type, String content, long timestamp) {
         /** Convenience constructor for plain (non-boundary) messages. */
@@ -44,7 +45,13 @@ public class SessionManager {
         public boolean isCompactBoundary() {
             return TYPE_COMPACT_BOUNDARY.equals(type);
         }
+
+        public boolean isToolActivity() {
+            return TYPE_TOOL_ACTIVITY.equals(type);
+        }
     }
+
+    public record ToolActivity(String summary, List<String> details) {}
 
     /**
      * One verbatim message preserved in the recent tail at compaction time. Only
@@ -84,6 +91,22 @@ public class SessionManager {
 
     public static void saveMessage(String workDir, String sessionId, String role, String content) {
         saveRecord(workDir, sessionId, role, null, content);
+    }
+
+    public static void saveToolActivity(String workDir, String sessionId, ToolActivity activity) {
+        try {
+            saveRecord(workDir, sessionId, "tool", TYPE_TOOL_ACTIVITY, MAPPER.writeValueAsString(activity));
+        } catch (JsonProcessingException ignored) {
+            // The tool result is already visible in the current session.
+        }
+    }
+
+    public static ToolActivity readToolActivity(SessionMessage message) {
+        try {
+            return MAPPER.readValue(message.content(), ToolActivity.class);
+        } catch (JsonProcessingException | IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     /**
@@ -231,7 +254,7 @@ public class SessionManager {
     private static ConversationManager replay(List<SessionMessage> messages) {
         ConversationManager conversation = new ConversationManager();
         for (SessionMessage msg : messages) {
-            if (msg.isCompactBoundary()) continue; // never replay the raw boundary blob
+            if (msg.isCompactBoundary() || msg.isToolActivity()) continue;
             switch (msg.role()) {
                 case "assistant" -> conversation.addAssistantMessage(msg.content());
                 default -> conversation.addUserMessage(msg.content());
@@ -264,7 +287,10 @@ public class SessionManager {
                                  .map(SessionMessage::content)
                                  .findFirst()
                                  .orElse("");
-                         sessions.add(new SessionInfo(id, first, msgs.size(),
+                         int messageCount = (int) msgs.stream()
+                                 .filter(m -> !m.isCompactBoundary() && !m.isToolActivity())
+                                 .count();
+                         sessions.add(new SessionInfo(id, first, messageCount,
                                  fileSize, branch, modTime));
                      } catch (IOException ignored) {
                          // skip this file

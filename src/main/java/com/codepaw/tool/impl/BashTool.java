@@ -10,10 +10,12 @@ import com.codepaw.tool.ToolCategory;
 import com.codepaw.tool.ToolResult;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class BashTool implements Tool {
 
@@ -90,21 +92,25 @@ public class BashTool implements Tool {
             ProcessBuilder pb = new ProcessBuilder("bash", "-c", command);
             pb.redirectErrorStream(false);
             Process process = pb.start();
-
-            // Read stdout and stderr concurrently to avoid blocking
+            var readers = Executors.newVirtualThreadPerTaskExecutor();
             String stdout;
             String stderr;
-            try (InputStream stdoutStream = process.getInputStream();
-                 InputStream stderrStream = process.getErrorStream()) {
-                byte[] stdoutBytes = stdoutStream.readAllBytes();
-                stderr = new String(stderrStream.readAllBytes());
-                stdout = new String(stdoutBytes);
-            }
-
-            boolean finished = process.waitFor(timeout, TimeUnit.SECONDS);
-            if (!finished) {
+            try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeout));
+                var out = readers.submit(() -> process.getInputStream().readAllBytes());
+                var err = readers.submit(() -> process.getErrorStream().readAllBytes());
+                boolean finished = process.waitFor(Math.max(1, timeout), TimeUnit.SECONDS);
+                if (!finished) {
+                    throw new TimeoutException();
+                }
+                stdout = new String(out.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS), java.nio.charset.StandardCharsets.UTF_8);
+                stderr = new String(err.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (TimeoutException e) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
                 return ToolResult.error("Error: command timed out after " + timeout + "s");
+            } finally {
+                readers.shutdownNow();
             }
 
             int exitCode = process.exitValue();
@@ -127,7 +133,7 @@ public class BashTool implements Tool {
 
             return new ToolResult(sb.toString(), exitCode != 0);
 
-        } catch (IOException e) {
+        } catch (IOException | ExecutionException e) {
             return ToolResult.error("Error executing command: " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
