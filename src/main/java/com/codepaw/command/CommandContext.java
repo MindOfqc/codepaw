@@ -24,6 +24,7 @@ public record CommandContext(
         Supplier<List<String>> memoryList,
         Runnable memoryClear,
         Supplier<String> sessionInfo,
+        Supplier<String> sessionList,
         Supplier<List<String>> skillList,
         Supplier<String> mcpInfo
 ) {}

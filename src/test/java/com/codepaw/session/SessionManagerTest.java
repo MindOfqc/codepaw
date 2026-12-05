@@ -75,6 +75,27 @@ class SessionManagerTest {
     }
 
     @Test
+    void recordsToolActivityBetweenRepliesWithoutReplayingItToTheModel(@TempDir Path dir) {
+        String workDir = dir.toString();
+        String sessionId = "20260101-140000";
+        var activity = new SessionManager.ToolActivity("✓ Tools · 1 call", List.of("✓ Read notes.txt"));
+
+        SessionManager.saveMessage(workDir, sessionId, "user", "Read notes.txt");
+        SessionManager.saveMessage(workDir, sessionId, "assistant", "I'll read it first.");
+        SessionManager.saveToolActivity(workDir, sessionId, activity);
+        SessionManager.saveMessage(workDir, sessionId, "assistant", "Here is the result.");
+
+        var loaded = SessionManager.loadSession(workDir, sessionId);
+        assertEquals(4, loaded.size());
+        assertTrue(loaded.get(2).isToolActivity());
+        assertEquals(activity, SessionManager.readToolActivity(loaded.get(2)));
+        assertEquals(List.of("Read notes.txt", "I'll read it first.", "Here is the result."),
+                SessionManager.rebuildConversation(loaded).getMessages().stream()
+                        .map(Message::getContent).toList());
+        assertEquals(3, SessionManager.listSessions(workDir).getFirst().messageCount());
+    }
+
+    @Test
     void loadSessionReturnsEmptyListForMissingSession(@TempDir Path dir) {
         var loaded = SessionManager.loadSession(dir.toString(), "does-not-exist");
         assertNotNull(loaded);

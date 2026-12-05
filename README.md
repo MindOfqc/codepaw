@@ -10,13 +10,22 @@
 
 CodePaw 是一个可在终端中运行的 AI Coding Agent 项目。它围绕真实的 Agent 工作循环组织代码：接收请求、调用模型、执行工具、检查结果，并在需要时请求用户确认。
 
-## 命令演示
+## 终端演示
 
-主图来自本机实际运行的 CodePaw：在输入区键入 <code>/</code> 后，终端会显示可选命令。演示使用本地占位模型，没有发送模型 API 请求。
+主图显示了欢迎卡、输入区和命令菜单。在输入区键入 <kbd>/</kbd> 可以选择命令，键入 <kbd>@</kbd> 可以引用工作区文件。底部状态栏显示当前模型和权限模式，按 <kbd>Shift</kbd> + <kbd>Tab</kbd> 可切换权限模式。
 
-执行 <code>/help</code> 可查看命令说明。下图为同一演示中的真实终端输出：
+对话中，你的提问、CodePaw 的回复和工具活动各有清晰的标识。按 <kbd>Ctrl</kbd> + <kbd>O</kbd> 展开工具详情，按 <kbd>Page Up</kbd> 或 <kbd>Page Down</kbd> 翻阅长回复。
 
-![CodePaw help command](docs/screenshots/codepaw-help.png)
+![CodePaw 在终端中读取文件并给出摘要](docs/screenshots/codepaw-session.png)
+
+截图均来自本机运行的 CodePaw。对话演示通过本地模拟模型提供回复，文件读取由 CodePaw 实际执行。
+
+<details>
+<summary>查看 /help 的完整输出</summary>
+
+![CodePaw 帮助命令输出](docs/screenshots/codepaw-help.png)
+
+</details>
 
 ## 功能
 

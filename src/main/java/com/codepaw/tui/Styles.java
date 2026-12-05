@@ -10,7 +10,7 @@ import com.williamcallahan.tui4j.compat.bubbletea.lipgloss.color.ANSI256Color;
 
 /**
  * Terminal styles using TUI4J's lipgloss port.
- * Color palette matches the Go CodePaw TUI.
+ * Shared palette for the interactive terminal.
  */
 public final class Styles {
 
@@ -20,15 +20,15 @@ public final class Styles {
     private static final ANSI256Color BRAND_PURPLE = new ANSI256Color(141);
     private static final ANSI256Color BLUE_TEXT    = new ANSI256Color(75);
 
-    private static final ANSI256Color DIM_TEXT     = new ANSI256Color(242);
-    private static final ANSI256Color MUTED_TEXT   = new ANSI256Color(245);
+    private static final ANSI256Color DIM_TEXT     = new ANSI256Color(246);
+    private static final ANSI256Color MUTED_TEXT   = new ANSI256Color(249);
     private static final ANSI256Color NORMAL_TEXT  = new ANSI256Color(252);
     private static final ANSI256Color BRIGHT_TEXT  = new ANSI256Color(255);
     private static final ANSI256Color GREEN_TEXT   = new ANSI256Color(114);
     private static final ANSI256Color RED_TEXT     = new ANSI256Color(203);
     private static final ANSI256Color YELLOW_TEXT  = new ANSI256Color(221);
-    private static final ANSI256Color CYAN_TEXT    = new ANSI256Color(81);
-    private static final ANSI256Color SEPARATOR_COLOR = new ANSI256Color(238);
+    private static final ANSI256Color CYAN_TEXT    = new ANSI256Color(80);
+    private static final ANSI256Color SEPARATOR_COLOR = new ANSI256Color(60);
 
     // ── Banner / chrome ─────────────────────────────────────────────────
     public static final Style banner = Style.newStyle()
@@ -52,12 +52,12 @@ public final class Styles {
     public static final Style bannerPath = Style.newStyle()
             .foreground(MUTED_TEXT);
 
-    public static final Style mascotFace = Style.newStyle()
-            .foreground(NORMAL_TEXT);
-
     public static final Style mascotEyes = Style.newStyle()
             .foreground(CYAN_TEXT)
             .bold(true);
+
+    public static final Style mascotNose = Style.newStyle()
+            .foreground(new ANSI256Color(218));
 
     public static final Style separator = Style.newStyle()
             .foreground(SEPARATOR_COLOR);
@@ -67,15 +67,18 @@ public final class Styles {
             .foreground(CYAN_TEXT)
             .bold(true);
 
+    public static final Style promptBorder = Style.newStyle()
+            .foreground(new ANSI256Color(73));
+
+    public static final Style composerCursor = Style.newStyle()
+            .foreground(CYAN_TEXT);
+
     // ── AI output ───────────────────────────────────────────────────────
     public static final Style aiMarker = Style.newStyle()
             .foreground(BRAND_PURPLE)
             .bold(true);
 
     public static final Style aiText = Style.newStyle()
-            .foreground(NORMAL_TEXT);
-
-    public static final Style streamingText = Style.newStyle()
             .foreground(NORMAL_TEXT);
 
     // ── Tool status ─────────────────────────────────────────────────────
@@ -97,8 +100,7 @@ public final class Styles {
 
     // ── Permission dialog ───────────────────────────────────────────────
     public static final Style permBorder = Style.newStyle()
-            .foreground(YELLOW_TEXT)
-            .bold(true);
+            .foreground(YELLOW_TEXT);
 
     public static final Style permDim = Style.newStyle()
             .foreground(DIM_TEXT);
@@ -141,18 +143,13 @@ public final class Styles {
             .foreground(MUTED_TEXT);
 
     // ── User input text ────────────────────────────────────────────
-    public static final Style userText = Style.newStyle()
-            .foreground(BRIGHT_TEXT)
-            .bold(true);
-
     // ── Thinking indicator ─────────────────────────────────────────
     public static final Style thinking = Style.newStyle()
             .foreground(BRAND_PURPLE);
 
     // ── Input placeholder ──────────────────────────────────────────
-    private static final ANSI256Color PLACEHOLDER_COLOR = new ANSI256Color(240);
     public static final Style placeholder = Style.newStyle()
-            .foreground(PLACEHOLDER_COLOR);
+            .foreground(DIM_TEXT);
 
     // ── Inline color helpers (for team spinner tree and other inline use) ──
     private static final Style inlineCyan = Style.newStyle().foreground(CYAN_TEXT);

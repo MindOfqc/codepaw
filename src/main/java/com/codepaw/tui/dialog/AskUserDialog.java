@@ -210,7 +210,7 @@ public class AskUserDialog {
                             .substring(0, otherText[questionIndex].length() - 1);
                 }
             }
-            case "escape" -> {
+            case "esc", "escape" -> {
                 return cancelDialog();
             }
             default -> {
@@ -251,7 +251,7 @@ public class AskUserDialog {
                 }
                 return cancelDialog();
             }
-            case "escape" -> {
+            case "esc", "escape" -> {
                 return cancelDialog();
             }
         }
