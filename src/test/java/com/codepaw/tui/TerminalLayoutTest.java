@@ -27,8 +27,8 @@ class TerminalLayoutTest {
     void mascotStaysVisibleInNarrowAndWideWindows() {
         var wide = new TerminalLayout(80, 24);
         var narrow = new TerminalLayout(36, 16);
-        String wideWelcome = wide.welcome("v0.1.0", "demo", "<local-path>");
-        String narrowWelcome = narrow.welcome("v0.1.0", "demo", "<local-path>");
+        String wideWelcome = wide.welcome("v0.1.0", "demo", "C:/workspace/CodePaw");
+        String narrowWelcome = narrow.welcome("v0.1.0", "demo", "C:/workspace/CodePaw");
 
         assertTrue(Truncate.strip(wideWelcome).contains("█▀█▄▄▄▄▄█▀█"));
         assertTrue(Truncate.strip(narrowWelcome).contains("=^.^="));
